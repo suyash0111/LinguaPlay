@@ -1,0 +1,34 @@
+# Operating systems and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+.tools/
+
+# Node
+node_modules/
+extension/dist/
+extension/coverage/
+
+# Runtime data and local configuration
+data/*
+cache/*
+models/*
+*.log
+.env
+.env.*
+!.env.example
+
+# Keep runtime directories in Git
+!data/.gitkeep
+!cache/.gitkeep
+!models/.gitkeep

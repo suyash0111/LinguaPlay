@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "LinguaPlay",
+  "description": "Local-first interactive language learning for video.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "sidePanel", "tabs", "webNavigation", "tabCapture"],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "http://127.0.0.1:8765/*"
+  ],
+  "action": {
+    "default_title": "Open LinguaPlay"
+  },
+  "background": {
+    "service_worker": "assets/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "all_frames": true,
+      "match_about_blank": true,
+      "css": ["content-style.css"],
+      "js": ["assets/content-script.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["assets/youtube-page-bridge.js"],
+      "matches": ["https://www.youtube.com/*"]
+    }
+  ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  }
+}

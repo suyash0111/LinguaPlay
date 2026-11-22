@@ -1,0 +1,18 @@
+[
+  {
+    "start": 1,
+    "end": 3.5,
+    "original": "Hallo Welt!"
+  },
+  {
+    "start": 4.25,
+    "end": 6,
+    "original": "Was machst du\nhier?"
+  },
+  {
+    "start": 6,
+    "end": 8,
+    "original": "Tom & Anna"
+  }
+]
+

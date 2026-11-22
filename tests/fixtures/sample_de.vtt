@@ -1,0 +1,21 @@
+WEBVTT - LinguaPlay regression fixture
+Kind: captions
+Language: de
+
+NOTE This metadata block is intentionally ignored.
+It may contain more than one line.
+
+intro
+00:00:01.000 --> 00:00:03.500 align:start position:0%
+Hallo <i>Welt</i>!
+
+00:04.250 --> 00:06.000
+Was machst du
+hier?
+
+STYLE
+::cue { color: lime; }
+
+00:06.000 --> 00:08.000
+Tom &amp; Anna
+

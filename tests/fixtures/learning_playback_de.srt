@@ -1,0 +1,11 @@
+1
+00:00:01,000 --> 00:00:03,500
+Hallo Welt!
+
+2
+00:00:04,250 --> 00:00:06,000
+Was machst du hier?
+
+3
+00:00:06,000 --> 00:00:09,000
+Heute gehen wir zusammen durch den ganzen Park und sehen viele große Elefanten.

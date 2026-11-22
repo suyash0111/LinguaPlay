@@ -1,0 +1,487 @@
+import type { SubtitleProvider, SubtitleTrackInfo } from "../adapters/subtitles/SubtitleProvider";
+import type { VideoAdapter } from "../adapters/video/VideoAdapter";
+import type { LookupWord } from "../shared/wordLookup";
+import type { SaveVocabulary, SaveWord } from "../shared/vocabulary";
+import type { LearningCommand, LearningPlaybackStatus } from "../shared/learningPlayback";
+import type { TranslationLanguage } from "../shared/translation";
+import { LearningPlayback } from "./LearningPlayback";
+import { SubtitleEngine } from "./SubtitleEngine";
+import { AudioCaptionHistory } from "./AudioCaptionHistory";
+import { SubtitleSynchronizer } from "./SubtitleSynchronizer";
+import { SubtitleRenderer } from "./SubtitleRenderer";
+import { parseSubtitleFile } from "./fileImport";
+import type { SubtitleAppearance, SubtitleCue, SubtitleDisplayMode, SubtitleTrack } from "./models";
+import { detectSubtitleLanguage, translationLanguage } from "./translationLanguage";
+
+
+type TimedTrackState = "ready" | "transcript" | "file" | "generated";
+
+export type SubtitleSessionState = TimedTrackState
+  | "idle"
+  | "discovering"
+  | "loading"
+  | "live"
+  | "listening"
+  | "unavailable"
+  | "error";
+
+export interface SubtitleSessionStatus {
+  state: SubtitleSessionState;
+  provider: string;
+  displayMode: SubtitleDisplayMode;
+  appearance: SubtitleAppearance;
+  learning: LearningPlaybackStatus;
+  trackId?: string;
+  language?: string;
+  cueCount?: number;
+  filename?: string;
+  canImportTranscript?: boolean;
+  translationId?: string;
+  translationSource?: TranslationLanguage;
+  translatedCueCount?: number;
+  error?: string;
+}
+
+export interface TranslationTrack {
+  id: string;
+  source: TranslationLanguage;
+  texts: string[];
+}
+
+type StatusListener = (status: SubtitleSessionStatus) => void;
+type TrackStatus = Omit<SubtitleSessionStatus, "displayMode" | "appearance" | "learning">;
+
+
+export class SubtitleSession {
+  private status: TrackStatus;
+  private displayMode: SubtitleDisplayMode = "both";
+  private appearance: SubtitleAppearance = {};
+  private readonly learning: LearningPlayback;
+  private generation = 0;
+  private frameId: number | null = null;
+  private overlay: HTMLDivElement | null = null;
+  private renderer: SubtitleRenderer | null = null;
+  private engine: SubtitleEngine | null = null;
+  private timedTrack: { id: string; mediaKey: string | null; track: SubtitleTrack } | null = null;
+  private unsubscribeTracksChanged: (() => void) | null = null;
+  private unsubscribeLiveTrack: (() => void) | null = null;
+
+  constructor(
+    private readonly videoAdapter: VideoAdapter,
+    private readonly subtitleProvider: SubtitleProvider,
+    private readonly onStatus: StatusListener = () => undefined,
+    private readonly documentRef: Document = document,
+    private readonly windowRef: Window = window,
+    private readonly lookupWord?: LookupWord,
+    private readonly saveVocabulary?: SaveVocabulary,
+    containsUnknown?: (text: string) => Promise<boolean>,
+  ) {
+    this.learning = new LearningPlayback(videoAdapter, async (text) => {
+      const language = this.timedTrack?.track.language.toLowerCase().split("-")[0];
+      if (!containsUnknown || (language !== "de" && language !== "und")) {
+        throw new Error("German vocabulary analysis is unavailable.");
+      }
+      return containsUnknown(text);
+    });
+    this.status = {
+      state: "idle",
+      provider: subtitleProvider.name,
+    };
+  }
+
+  async start(): Promise<void> {
+    if (!this.unsubscribeTracksChanged && this.subtitleProvider.onTracksChanged) {
+      this.unsubscribeTracksChanged = this.subtitleProvider.onTracksChanged((reason) => {
+        if (this.status.state === "listening" && reason === "captions") return;
+        if (reason === "captions" && (this.status.state === "file" || this.timedTrack?.track.source === "tab-audio")) return;
+        const generation = ++this.generation;
+        this.stopRendering();
+        this.windowRef.setTimeout(() => {
+          if (generation === this.generation) void this.reload();
+        }, 250);
+      });
+    }
+    await this.reload();
+  }
+
+  stop(): void {
+    this.generation += 1;
+    this.stopRendering();
+    this.unsubscribeTracksChanged?.();
+    this.unsubscribeTracksChanged = null;
+    this.setStatus({ state: "idle", provider: this.subtitleProvider.name });
+  }
+
+  getStatus(): SubtitleSessionStatus {
+    return {
+      ...this.status,
+      displayMode: this.displayMode,
+      appearance: { ...this.appearance },
+      learning: this.learning.getStatus(),
+    };
+  }
+
+  controlLearning(command: LearningCommand): boolean {
+    return this.learning.run(command, this.engine?.getSynchronizer() ?? null);
+  }
+
+  setDisplayMode(mode: SubtitleDisplayMode): void {
+    this.displayMode = mode;
+    this.renderer?.setDisplayMode(mode);
+    this.onStatus(this.getStatus());
+  }
+
+  updateAppearance(changes: SubtitleAppearance): void {
+    this.appearance = { ...this.appearance, ...changes };
+    this.renderer?.setAppearance(this.appearance);
+    this.onStatus(this.getStatus());
+  }
+
+  getTranslationTrack(): TranslationTrack {
+    const selected = this.timedTrack;
+    const source = this.status.translationSource;
+    if (!selected || !source || selected.mediaKey !== this.getMediaKey()) {
+      throw new Error("Load a timed track and choose its original language.");
+    }
+    return { id: selected.id, source, texts: selected.track.cues.map((cue) => cue.original) };
+  }
+
+  async inferSourceLanguage(): Promise<void> {
+    const selected = this.timedTrack;
+    if (!selected || selected.track.language !== "und") return;
+    const language = await detectSubtitleLanguage(selected.track.cues);
+    if (language && this.timedTrack === selected && selected.mediaKey === this.getMediaKey()) {
+      this.setSourceLanguage(selected.id, language);
+    }
+  }
+
+  setSourceLanguage(id: string, language: TranslationLanguage): void {
+    const selected = this.timedTrack;
+    const { state, filename } = this.status;
+    if (!selected || selected.id !== id || selected.mediaKey !== this.getMediaKey() ||
+        (state !== "ready" && state !== "transcript" && state !== "file" && state !== "generated")) {
+      throw new Error("The subtitle track changed. Select its original language again.");
+    }
+    if (language !== "de" && language !== "en") throw new Error("Choose German or English.");
+    if (this.status.translationSource === language) return;
+
+    const cues = selected.track.cues.map((cue) => ({ ...cue, translation: undefined }));
+    const track = { ...selected.track, language, cues };
+    const generation = ++this.generation;
+    this.stopRendering();
+    this.showTimedTrack(track, state, generation, filename);
+  }
+
+  applyTranslations(id: string, translations: string[]): void {
+    const selected = this.timedTrack;
+    if (!selected || !this.engine || id !== selected.id || selected.mediaKey !== this.getMediaKey()) {
+      throw new Error("The subtitle track changed. Translate the current track again.");
+    }
+    if (translations.length !== selected.track.cues.length ||
+        translations.some((text) => typeof text !== "string" || !text.trim())) {
+      throw new Error("The translation response did not match the subtitle track.");
+    }
+    const cues = selected.track.cues.map((cue, index) => ({
+      ...cue,
+      translation: translations[index],
+    }));
+    selected.track = { ...selected.track, cues };
+    this.engine.setTrack(selected.track);
+    this.setStatus({ ...this.status, translatedCueCount: cues.length });
+  }
+
+  getTimedCues(): readonly SubtitleCue[] {
+    return this.timedTrack?.track.cues ?? [];
+  }
+
+  getCurrentCueId(): string | undefined {
+    return this.engine?.getSynchronizer().getCurrentCue()?.id;
+  }
+
+  importOpenTrack(): void {
+    if (this.videoAdapter.isAdPlaying?.()) {
+      throw new Error("Wait for the video to start, then import the transcript.");
+    }
+    const track = this.subtitleProvider.readOpenTrack?.(this.videoAdapter.getDuration());
+    if (!track?.cues.length) {
+      throw new Error("Open the video's transcript and wait for timestamped rows to load.");
+    }
+    this.replaceTimedTrack(track, "transcript");
+  }
+
+  importFile(filename: string, text: string): void {
+    this.replaceTimedTrack(parseSubtitleFile(filename, text), "file", filename);
+  }
+
+  importGeneratedTrack(track: SubtitleTrack): void {
+    this.replaceTimedTrack(track, "generated");
+  }
+
+  beginAudioCaptions() {
+    const saved = this.timedTrack;
+    const previous = this.status;
+    const history = new AudioCaptionHistory();
+    const mediaKey = this.getMediaKey();
+    const fromAudio = saved?.track.source === "tab-audio";
+    if (saved && fromAudio) history.add(saved.track);
+    const supplied = saved && !fromAudio ? new SubtitleSynchronizer(saved.track) : null;
+    const generation = ++this.generation;
+    this.stopRendering();
+    const renderer = this.mountRenderer();
+    if (saved) renderer.setLineLanguages(saved.track.language, saved.track.language === "en" && supplied ? "de" : "en");
+    let preview: SubtitleCue | undefined;
+    let previewUntil = 0;
+    let displayed: SubtitleCue | null = null;
+    const update = () => {
+      const time = this.videoAdapter.getCurrentTime();
+      const timed = supplied ? supplied.getCueAt(time) : history.clock.getCueAt(time);
+      if (timed) preview = undefined;
+      const cue = this.videoAdapter.isAdPlaying?.() ? null : timed ??
+        (!supplied && performance.now() < previewUntil ? preview ?? null : null);
+      if (cue !== displayed) {
+        displayed = cue;
+        renderer.render(cue);
+      }
+    };
+    const frame = () => {
+      if (generation !== this.generation) return;
+      if (this.overlay) this.videoAdapter.positionOverlay?.(this.overlay);
+      update();
+      this.frameId = this.windowRef.requestAnimationFrame(frame);
+    };
+    this.setStatus({ state: "listening", provider: "Local speech recognition" });
+    frame();
+    return {
+      refresh: () => {
+        if (generation !== this.generation) return;
+        preview = undefined;
+        update();
+      },
+      add: (track: SubtitleTrack, currentPass: boolean) => {
+        if (generation !== this.generation) return;
+        const latest = history.add(track);
+        const snapshot = this.videoAdapter.getSnapshot();
+        const age = latest ? (snapshot.currentTime - latest.end) / snapshot.playbackRate : Infinity;
+        if (currentPass && latest && !snapshot.paused && age >= 0 && age < 6) {
+          preview = latest;
+          previewUntil = performance.now() + 2500;
+        }
+        const language = supplied && saved ? saved.track.language : track.language;
+        renderer.setLineLanguages(language, supplied && language === "en" ? "de" : "en");
+        update();
+        this.setStatus({ ...this.status, language, cueCount: history.track().cues.length });
+      },
+      close: () => {
+        if (generation !== this.generation) return;
+        this.stopRendering();
+        if (supplied && saved && saved.mediaKey === this.getMediaKey()) {
+          this.showTimedTrack(saved.track, previous.state as TimedTrackState, ++this.generation, previous.filename);
+        } else if (mediaKey === this.getMediaKey() && history.track().cues.length) {
+          this.showTimedTrack(history.track(), "generated", ++this.generation);
+        } else {
+          void this.reload();
+        }
+      },
+    };
+  }
+
+  private replaceTimedTrack(
+    track: SubtitleTrack,
+    state: Exclude<TimedTrackState, "ready">,
+    filename?: string,
+  ): void {
+    if (!this.videoAdapter.getOverlayHost()) {
+      throw new Error("The video overlay host is unavailable.");
+    }
+
+    const generation = ++this.generation;
+    this.stopRendering();
+    this.showTimedTrack(track, state, generation, filename);
+  }
+
+  private async reload(): Promise<void> {
+    const generation = ++this.generation;
+    this.stopRendering();
+    this.setStatus({ state: "discovering", provider: this.subtitleProvider.name });
+
+    try {
+      const tracks = await this.subtitleProvider.discoverTracks();
+      if (generation !== this.generation) return;
+      const selectedTrack = selectTrack(tracks);
+      if (!selectedTrack) {
+        if (this.startLive(generation)) return;
+        this.setStatus({
+          state: "unavailable",
+          provider: this.subtitleProvider.name,
+        });
+        return;
+      }
+
+      this.setStatus({
+        state: "loading",
+        provider: this.subtitleProvider.name,
+        trackId: selectedTrack.id,
+        language: selectedTrack.language,
+      });
+      const track = await this.subtitleProvider.loadTrack(selectedTrack);
+      if (generation !== this.generation) return;
+      if (!track.cues.length) throw new Error("The subtitle track contains no cues.");
+
+      this.showTimedTrack(track, "ready", generation);
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.stopRendering();
+      const message = error instanceof Error ? error.message : "Subtitle loading failed.";
+      if (this.startLive(generation, message)) return;
+      this.setStatus({
+        state: "error",
+        provider: this.subtitleProvider.name,
+        error: message,
+      });
+    }
+  }
+
+  private showTimedTrack(
+    track: SubtitleTrack,
+    state: TimedTrackState,
+    generation: number,
+    filename?: string,
+  ): void {
+    const language = track.language.toLowerCase().split("-")[0];
+    const supportsGerman = language === "de" || language === "und";
+    const lookupWord = this.lookupWord;
+    const lookup: LookupWord | undefined = supportsGerman && lookupWord ? async (selection) => {
+      if (this.videoAdapter.isAdPlaying?.()) throw new Error("Wait for the video to start.");
+      this.videoAdapter.pause();
+      return lookupWord(selection);
+    } : undefined;
+    const media = this.videoAdapter.getMediaInfo();
+    const saveVocabulary = this.saveVocabulary;
+    const saveWord: SaveWord | undefined = lookup && saveVocabulary ? async (selection, result, cue) => {
+      if ((media.mediaId ?? media.url) !== this.getMediaKey() || generation !== this.generation) {
+        throw new Error("The video or subtitle track changed. Open the word again.");
+      }
+      await saveVocabulary({
+        surface: result.surface,
+        lemma: result.lemma,
+        meanings: result.meanings,
+        meaning_source: result.meaning_source,
+        sentence: selection.text,
+        translation: cue.translation ?? null,
+        platform: media.platform,
+        media_id: media.mediaId ?? null,
+        video_title: media.title,
+        video_url: media.url,
+        timestamp_ms: Math.round(cue.start * 1000),
+        word_start: selection.start,
+      });
+      this.learning.refreshVocabulary();
+    } : undefined;
+    const renderer = this.mountRenderer(lookup, saveWord);
+    const translationSource = translationLanguage(track.language);
+    const targetLanguage = translationSource === "de" ? "en" : translationSource === "en" ? "de" : "";
+    renderer.setLineLanguages(track.language === "und" ? "" : track.language, targetLanguage);
+    this.engine = new SubtitleEngine(renderer);
+    this.engine.setTrack(track);
+    const translationId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+    this.timedTrack = { id: translationId, mediaKey: media.mediaId ?? media.url, track };
+    this.setStatus({
+      state,
+      provider: this.subtitleProvider.name,
+      trackId: track.id,
+      language: track.language,
+      cueCount: track.cues.length,
+      translationId: track.source === "tab-audio" ? undefined : translationId,
+      translationSource,
+      translatedCueCount: track.cues.filter(cue => cue.translation).length || undefined,
+      filename,
+    });
+    this.startRendering(generation);
+  }
+
+  private mountRenderer(lookup?: LookupWord, saveWord?: SaveWord): SubtitleRenderer {
+    const host = this.videoAdapter.getOverlayHost();
+    if (!host) throw new Error("The video overlay host is unavailable.");
+
+    this.documentRef.getElementById("linguaplay-subtitle-overlay")?.remove();
+    this.overlay = this.documentRef.createElement("div");
+    this.overlay.id = "linguaplay-subtitle-overlay";
+    host.append(this.overlay);
+    this.renderer = new SubtitleRenderer(this.overlay, this.displayMode, lookup, saveWord);
+    this.renderer.setAppearance(this.appearance);
+    this.videoAdapter.positionOverlay?.(this.overlay);
+    return this.renderer;
+  }
+
+  private startLive(generation: number, error?: string): boolean {
+    if (!this.subtitleProvider.watchLiveTrack || !this.videoAdapter.getOverlayHost()) {
+      return false;
+    }
+
+    const renderer = this.mountRenderer();
+    this.unsubscribeLiveTrack = this.subtitleProvider.watchLiveTrack((track) => {
+      if (generation === this.generation) renderer.render(track.cues[0] ?? null);
+    });
+    if (!this.unsubscribeLiveTrack) {
+      this.stopRendering();
+      return false;
+    }
+    this.setStatus({ state: "live", provider: this.subtitleProvider.name, error });
+    this.followPlayer(generation);
+    return true;
+  }
+
+  private followPlayer(generation: number): void {
+    if (this.videoAdapter.positionOverlay) {
+      const position = () => {
+        if (generation !== this.generation || !this.overlay) return;
+        this.videoAdapter.positionOverlay?.(this.overlay);
+        this.frameId = this.windowRef.requestAnimationFrame(position);
+      };
+      this.frameId = this.windowRef.requestAnimationFrame(position);
+    }
+  }
+
+  private startRendering(generation: number): void {
+    const renderFrame = (frame: number) => {
+      if (generation !== this.generation || !this.engine) return;
+      if (this.overlay) this.videoAdapter.positionOverlay?.(this.overlay);
+      const time = this.learning.update(this.engine.getSynchronizer(), frame);
+      this.engine.update(time);
+      this.frameId = this.windowRef.requestAnimationFrame(renderFrame);
+    };
+    this.frameId = this.windowRef.requestAnimationFrame(renderFrame);
+  }
+
+  private stopRendering(): void {
+    this.learning.resetTrack();
+    this.timedTrack = null;
+    this.unsubscribeLiveTrack?.();
+    this.unsubscribeLiveTrack = null;
+    if (this.frameId !== null) {
+      this.windowRef.cancelAnimationFrame(this.frameId);
+      this.frameId = null;
+    }
+    this.engine?.clear();
+    this.engine = null;
+    this.renderer?.destroy();
+    this.renderer = null;
+    this.overlay?.remove();
+    this.overlay = null;
+  }
+
+  private setStatus(status: TrackStatus): void {
+    this.status = { ...status, canImportTranscript: Boolean(this.subtitleProvider.readOpenTrack) };
+    this.onStatus(this.getStatus());
+  }
+
+  private getMediaKey(): string | null {
+    const media = this.videoAdapter.getMediaInfo();
+    return media.mediaId ?? media.url;
+  }
+}
+
+function selectTrack(tracks: SubtitleTrackInfo[]): SubtitleTrackInfo | null {
+  return tracks.find((track) => track.isDefault) ?? tracks[0] ?? null;
+}
+
