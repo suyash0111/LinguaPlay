@@ -38,9 +38,12 @@ export class BackendClient {
   }
 
   async transcribeWindow(audio: File, signal: AbortSignal) {
-    let job = await this.startTranscription(audio, signal);
+    // Let the bounded upload return its job ID so a concurrent stop can cancel it.
+    signal.throwIfAborted();
+    let job = await this.startTranscription(audio, AbortSignal.timeout(8_000));
     const id = job.id;
     try {
+      signal.throwIfAborted();
       while (["queued", "transcribing", "cancelling"].includes(job.status)) {
         signal.throwIfAborted();
         await new Promise(resolve => setTimeout(resolve, 250));

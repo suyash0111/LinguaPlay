@@ -80,9 +80,16 @@ export async function listenToTab(target: PlayerFrame, key: string, backend: Bac
   let pumpRunning = false;
   let stop!: (reason?: Error) => void;
   const done = new Promise<Error | undefined>(resolve => { stop = resolve; });
-  const aborted = () => {
+  let audioReleased = false;
+  const releaseAudio = () => {
+    if (audioReleased) return;
+    audioReleased = true;
     for (const track of stream.getTracks()) track.stop();
-    if (context && context.state !== "closed") void context.close();
+    if (context && context.state !== "closed") void context.close().catch(() => undefined);
+  };
+  const aborted = () => {
+    job?.abort();
+    releaseAudio();
     stop();
   };
   signal.addEventListener("abort", aborted, { once: true });
@@ -192,7 +199,6 @@ export async function listenToTab(target: PlayerFrame, key: string, backend: Bac
     pending.length = 0;
     job?.abort();
     port?.disconnect();
-    for (const track of stream.getTracks()) track.stop();
-    if (context && context.state !== "closed") void context.close();
+    releaseAudio();
   }
 }

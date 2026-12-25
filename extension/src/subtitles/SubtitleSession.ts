@@ -63,6 +63,8 @@ export class SubtitleSession {
   private renderer: SubtitleRenderer | null = null;
   private engine: SubtitleEngine | null = null;
   private timedTrack: { id: string; mediaKey: string | null; track: SubtitleTrack } | null = null;
+  private findingEnglishTrack: number | undefined;
+  private englishTrackId: string | undefined;
   private unsubscribeTracksChanged: (() => void) | null = null;
   private unsubscribeLiveTrack: (() => void) | null = null;
 
@@ -93,6 +95,8 @@ export class SubtitleSession {
     if (!this.unsubscribeTracksChanged && this.subtitleProvider.onTracksChanged) {
       this.unsubscribeTracksChanged = this.subtitleProvider.onTracksChanged((reason) => {
         if (this.status.state === "listening" && reason === "captions") return;
+        if (reason === "captions" && (this.findingEnglishTrack === this.generation ||
+            (this.englishTrackId && this.timedTrack?.id === this.englishTrackId))) return;
         if (reason === "captions" && (this.status.state === "file" || this.timedTrack?.track.source === "tab-audio")) return;
         const generation = ++this.generation;
         this.stopRendering();
@@ -187,6 +191,7 @@ export class SubtitleSession {
     }));
     selected.track = { ...selected.track, cues };
     this.engine.setTrack(selected.track);
+    this.engine.update(this.videoAdapter.isAdPlaying?.() ? NaN : this.videoAdapter.getCurrentTime());
     this.setStatus({ ...this.status, translatedCueCount: cues.length });
   }
 
@@ -215,6 +220,79 @@ export class SubtitleSession {
 
   importGeneratedTrack(track: SubtitleTrack): void {
     this.replaceTimedTrack(track, "generated");
+  }
+
+  async selectTrackForEnglish(): Promise<void> {
+    if (this.videoAdapter.isAdPlaying?.()) throw new Error("Wait for the ad to finish before preparing subtitles.");
+    if (this.status.state === "listening") throw new Error("Stop audio captions before preparing a timed subtitle track.");
+    if (this.status.state === "loading" || this.status.state === "discovering") {
+      throw new Error("The video’s subtitle tracks are still loading. Try again in a moment.");
+    }
+
+    const selected = this.timedTrack;
+    if (selected && selected.mediaKey === this.getMediaKey() && selected.track.source !== "tab-audio") {
+      if (translationLanguage(selected.track.language)) {
+        this.englishTrackId = selected.id;
+        return;
+      }
+      if (this.status.state === "file" || this.status.state === "transcript") {
+        throw new Error("Choose German or English as the original caption language, then prepare the track again.");
+      }
+    }
+
+    if (this.findingEnglishTrack === this.generation) throw new Error("The subtitle track is already being prepared.");
+    const generation = this.generation;
+    const mediaKey = this.getMediaKey();
+    const checkSelection = () => {
+      if (generation !== this.generation || mediaKey !== this.getMediaKey()) {
+        throw new Error("The video or subtitle track changed. Prepare it again for the current video.");
+      }
+    };
+    this.findingEnglishTrack = generation;
+    try {
+      const descriptors = await this.subtitleProvider.discoverTracks(["de", "en"]).catch(() => []);
+      checkSelection();
+      const candidates = ["de", "en"].flatMap(language =>
+        descriptors.filter(info => translationLanguage(info.language) === language));
+      for (const candidate of candidates) {
+        const track = await this.subtitleProvider.loadTrack(candidate).catch(() => null);
+        checkSelection();
+        if (track?.cues.length) {
+          this.replaceTimedTrack(track, "ready");
+          this.englishTrackId = this.timedTrack?.id;
+          return;
+        }
+      }
+      const transcript = this.subtitleProvider.readOpenTrack?.(this.videoAdapter.getDuration());
+      if (transcript?.cues.length) {
+        const language = translationLanguage(transcript.language) ?? await detectSubtitleLanguage(transcript.cues);
+        checkSelection();
+        this.replaceTimedTrack(language ? { ...transcript, language } : transcript, "transcript");
+        if (!language) throw new Error("Choose the original caption language for the transcript and try again.");
+        this.englishTrackId = this.timedTrack?.id;
+        return;
+      }
+      throw new Error(this.subtitleProvider.readOpenTrack
+        ? "Open the video’s German transcript, or import a matching German or English SRT/VTT file."
+        : "This player has no readable timed German or English track. Import a matching SRT/VTT file.");
+    } finally {
+      if (this.findingEnglishTrack === generation) this.findingEnglishTrack = undefined;
+    }
+  }
+
+  showPreparedEnglish(id: string): void {
+    const selected = this.timedTrack;
+    if (!selected || id !== selected.id || id !== this.englishTrackId || selected.mediaKey !== this.getMediaKey()) {
+      throw new Error("The video or subtitle track changed. Prepare it again for the current video.");
+    }
+    if (this.status.translationSource === "en") {
+      this.setDisplayMode("original");
+      return;
+    }
+    if (this.status.translationSource !== "de" || this.status.translatedCueCount !== selected.track.cues.length) {
+      throw new Error("Wait until all English subtitles have been translated.");
+    }
+    this.setDisplayMode(this.displayMode === "both" ? "both" : "translation");
   }
 
   beginAudioCaptions() {
@@ -287,7 +365,7 @@ export class SubtitleSession {
 
   private replaceTimedTrack(
     track: SubtitleTrack,
-    state: Exclude<TimedTrackState, "ready">,
+    state: TimedTrackState,
     filename?: string,
   ): void {
     if (!this.videoAdapter.getOverlayHost()) {

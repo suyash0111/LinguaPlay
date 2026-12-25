@@ -14,7 +14,7 @@ export interface SubtitleProvider {
   readonly name: string;
 
   isAvailable(): boolean;
-  discoverTracks(): Promise<SubtitleTrackInfo[]>;
+  discoverTracks(preferredLanguages?: readonly string[]): Promise<SubtitleTrackInfo[]>;
   loadTrack(track: SubtitleTrackInfo): Promise<SubtitleTrack>;
   getActiveCue?(): SubtitleCue | null;
   watchLiveTrack?(onTrack: (track: SubtitleTrack) => void): (() => void) | null;

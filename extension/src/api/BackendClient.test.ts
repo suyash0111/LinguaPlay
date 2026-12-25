@@ -1,5 +1,22 @@
 import { BackendClient } from "./BackendClient";
 
+it("cancels the backend job when capture stops before its upload returns an ID", async () => {
+  const client = new BackendClient();
+  const controller = new AbortController();
+  vi.spyOn(client, "startTranscription").mockImplementation(async (_file, uploadSignal) => {
+    controller.abort();
+    expect(uploadSignal.aborted).toBe(false);
+    return { id: "speech-job", status: "queued", track: null, error: null };
+  });
+  const cancel = vi.spyOn(client, "cancelTranscription").mockResolvedValue(undefined);
+  const poll = vi.spyOn(client, "readTranscription");
+  await expect(client.transcribeWindow(new File(["fixture"], "clip.wav"), controller.signal)).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  expect(cancel).toHaveBeenCalledExactlyOnceWith("speech-job");
+  expect(poll).not.toHaveBeenCalled();
+});
+
 describe("German subtitle translation", () => {
   afterEach(() => vi.unstubAllGlobals());
 

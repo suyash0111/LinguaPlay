@@ -17,7 +17,11 @@ export function AudioCaptionControl({ target, mediaKey, backend, connected }: {
   }, [target?.tabId, target?.documentId, mediaKey]);
 
   const toggle = async () => {
-    if (session.current) { session.current.abort(); return; }
+    if (session.current) {
+      setMessage("Stopping audio capture…");
+      session.current.abort();
+      return;
+    }
     if (!target || !mediaKey) return;
     const controller = new AbortController();
     session.current = controller;
@@ -30,7 +34,7 @@ export function AudioCaptionControl({ target, mediaKey, backend, connected }: {
     } catch (error) {
       if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "Could not share tab audio.");
     } finally {
-      if (controller.signal.aborted) setMessage("");
+      if (controller.signal.aborted && session.current === controller) setMessage("Audio capture stopped.");
       session.current = null;
       setListening(false);
     }
@@ -38,7 +42,7 @@ export function AudioCaptionControl({ target, mediaKey, backend, connected }: {
   return <>
     <div className="controls controls--single">
       <button disabled={!listening && (!connected || !mediaKey || !target)} onClick={() => void toggle()}>
-        {listening ? "Stop audio captions" : "Generate captions from tab audio"}
+        {listening ? "Stop listening to tab audio" : "Generate captions from tab audio"}
       </button>
     </div>
     <p className="notice" role="status">{message || (connected

@@ -79,6 +79,7 @@ export class YouTubeSubtitleProvider implements SubtitleProvider {
     const response = await this.fetchRef(url.toString(), {
       credentials: "omit",
       method: "GET",
+      signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) {
       throw new Error(`YouTube captions returned HTTP ${response.status}.`);

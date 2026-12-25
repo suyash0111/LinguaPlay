@@ -73,6 +73,18 @@ Then:
 
 The panel shows the detected player, current time, backend connection, and database readiness. Its play, pause, `-5 sec`, and `+5 sec` controls act on the detected video.
 
+### Start the backend from the toolbar on Windows
+
+After building the extension, register the local launcher once from PowerShell in the repository root.
+
+```powershell
+.\scripts\setup-auto-start.ps1
+```
+
+Reload LinguaPlay on the browser's Extensions page. Clicking the LinguaPlay toolbar icon opens the side panel and starts the backend if needed, including after a Windows restart. Wait for **Local system** to show **Connected**. For an unpacked installation with a different extension ID, pass `-ExtensionId` with the ID shown on the Extensions page.
+
+The launcher is registered for the current Windows user and runs only on demand. Startup errors are recorded in `cache/backend-autostart.log`. To remove the launcher registration, run `.\scripts\setup-auto-start.ps1 -Unregister`.
+
 ## Study on a streaming website
 
 Open the movie or episode, start playback, and open LinguaPlay. On ordinary HTTP and HTTPS pages the panel looks for a visible HTML video, including videos in embedded frames and open shadow trees. The largest visible player takes priority. Browser site access must cover the embedded player's site as well.
@@ -105,13 +117,21 @@ For a fresh install of local speech recognition, run this once from the reposito
 
 In **Open local player**, open a video file and click **Generate subtitles**. The browser sends the selected file to the LinguaPlay backend on `127.0.0.1`. The backend transcribes its first audio track locally and discards the temporary media when processing ends. Files can be up to 2 GiB and two hours. The transcript lists timed cues that you can click to seek. With **Both** selected, speech detected as German or English automatically gets the other language locally.
 
+## Prepare English subtitles before playback
+
+With the video paused, select **Prepare English before playback** in the side panel. LinguaPlay uses the loaded timed track or looks for a readable German or English track. It translates German cues locally and preserves each cue’s start and end times. If a timed English track is already available, LinguaPlay displays it directly. Wait for **English subtitles ready**, then press **Play**.
+
+On YouTube, open the German transcript if the player’s timed track is unavailable. Transcript timing is approximate. Where the site only provides live captions, import a matching German or English SRT/VTT file before preparing. For a video file on your computer, use **Open local player** and generate subtitles before playing the file.
+
 ## Generate captions while a web video plays
 
 Reload the unpacked extension, refresh the video page, and click the **LinguaPlay toolbar icon on that tab**. Under **Subtitles**, select **Both** and **Generate captions from tab audio**, then play the video. Keep the side panel open. The local speech model detects the spoken language. German speech gets German captions followed by an English translation. English speech gets one English line. Player CC is optional.
 
 The video plays continuously while LinguaPlay listens. Seek and change speed using the site's controls. Each audio window carries its position and playback rate, so recognized cues stay attached to their place in the video. On first hearing a passage, speech recognition and translation take time. When you replay it, both available lines follow the video clock. If you jump ahead, listening continues from the new position.
 
-**Stop audio captions** ends capture and leaves the generated cues available for this video on the page. Reloading the page clears them. For precise first-pass timing or timestamps you have specified yourself, use **Import SRT or VTT** with a matching timed file. Browser or player restrictions can result in silent audio.
+**Stop listening to tab audio** ends capture and leaves the generated cues available for replay. To stop capture and remove LinguaPlay’s subtitles and shortcuts, choose **Turn off LinguaPlay in this tab**. Use **Turn on LinguaPlay in this tab** to resume using the extension. The setting lasts while the tab is open. Playback is controlled by the original video player.
+
+For precise first-pass timing or timestamps you have specified yourself, use **Import SRT or VTT** with a matching timed file. Browser or player restrictions can result in silent audio.
 
 The local speech model comes from `scripts/setup-transcription.ps1` and German-to-English translation from `scripts/setup-translation.ps1`. Start the local backend before using audio captions.
 

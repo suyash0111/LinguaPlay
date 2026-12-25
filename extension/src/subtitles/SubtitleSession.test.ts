@@ -87,6 +87,67 @@ describe("SubtitleSession", () => {
     expect(document.getElementById("linguaplay-subtitle-overlay")).toBeNull();
   });
 
+  it("prepares a German track before playback and keeps English on the original cue boundaries", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    let time = 0;
+    const adapter = createVideoAdapter(host, () => time);
+    const play = vi.spyOn(adapter, "play");
+    const pause = vi.spyOn(adapter, "pause");
+    const seek = vi.spyOn(adapter, "seekTo");
+    const provider = createSubtitleProvider([]);
+    const de = { id: "de", language: "de-DE", label: "German", source: "test" };
+    vi.mocked(provider.discoverTracks).mockResolvedValueOnce([]).mockResolvedValueOnce([de]);
+    let tracksChanged: (reason?: "captions") => void = () => undefined;
+    provider.onTracksChanged = listener => { tracksChanged = listener; return () => undefined; };
+    const session = new SubtitleSession(adapter, provider);
+    await session.start();
+    await session.selectTrackForEnglish();
+    const track = session.getTranslationTrack();
+    expect(track.source).toBe("de");
+    expect(() => session.showPreparedEnglish(track.id)).toThrow("all English subtitles");
+    session.applyTranslations(track.id, ["English cue"]);
+    session.showPreparedEnglish(track.id);
+    tracksChanged("captions");
+    expect(session.getStatus().translationId).toBe(track.id);
+    expect(host.querySelector(".linguaplay-subtitle__translation")?.textContent).toBe("");
+    time = 1;
+    animationFrame?.(16);
+    expect(host.querySelector(".linguaplay-subtitle__translation")?.textContent).toBe("English cue");
+    time = 2;
+    animationFrame?.(32);
+    expect(host.querySelector(".linguaplay-subtitle__translation")?.textContent).toBe("");
+    expect(time).toBe(2);
+    expect(play).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+    expect(seek).not.toHaveBeenCalled();
+    session.stop();
+  });
+
+  it("uses an English timed track directly and rejects a replaced track", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const session = new SubtitleSession(createVideoAdapter(host, () => 1.5),
+      createSubtitleProvider([{ id: "en", language: "en", label: "English", source: "test" }]));
+    await session.start();
+    await session.selectTrackForEnglish();
+    const id = session.getTranslationTrack().id;
+    session.showPreparedEnglish(id);
+    expect(session.getStatus().displayMode).toBe("original");
+    session.importFile("replacement.srt", "1\n00:00:01,000 --> 00:00:02,000\nNew track");
+    expect(() => session.showPreparedEnglish(id)).toThrow("video or subtitle track changed");
+    session.stop();
+  });
+
+  it("gives a timed-file fallback instead of starting audio capture when English preparation has no source", async () => {
+    const host = document.createElement("div");
+    const session = new SubtitleSession(createVideoAdapter(host, () => 0), createSubtitleProvider([]));
+    await session.start();
+    await expect(session.selectTrackForEnglish()).rejects.toThrow("Import a matching SRT/VTT file.");
+    expect(session.getStatus().state).toBe("unavailable");
+    session.stop();
+  });
+
   it("honors imported timestamps while listening and restores the imported track on stop", async () => {
     const host = document.createElement("div");
     document.body.append(host);

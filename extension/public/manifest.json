@@ -4,7 +4,7 @@
   "description": "Local-first interactive language learning for video.",
   "version": "0.1.0",
   "minimum_chrome_version": "116",
-  "permissions": ["activeTab", "sidePanel", "tabs", "webNavigation", "tabCapture"],
+  "permissions": ["activeTab", "sidePanel", "tabs", "webNavigation", "tabCapture", "nativeMessaging", "storage"],
   "host_permissions": [
     "https://www.youtube.com/*",
     "http://127.0.0.1:8765/*"

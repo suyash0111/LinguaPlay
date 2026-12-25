@@ -43,6 +43,23 @@ it("follows changes on an in-band track and clears expired text", async () => {
   stop?.();
 });
 
+it("offers a disabled German browser track for preparation while another track is showing", async () => {
+  const { video, provider, track: otherTrack } = player(true);
+  otherTrack.mode = "showing";
+  otherTrack.language = "fr";
+  const germanTrack = { kind: "subtitles", mode: "disabled", language: "de", label: "Deutsch",
+    cues: [{ startTime: 8, endTime: 9, text: "Guten Morgen." }] };
+  Object.assign(video.textTracks, { 1: germanTrack, length: 2 });
+  const germanElement = document.createElement("track");
+  Object.defineProperty(germanElement, "track", { value: germanTrack });
+  video.append(germanElement);
+  const [info] = await provider.discoverTracks(["de", "en"]);
+  expect(info.language).toBe("de");
+  expect(await provider.loadTrack(info)).toMatchObject({ cues: [{ start: 8, end: 9, original: "Guten Morgen." }] });
+  expect(otherTrack.mode).toBe("showing");
+  expect(germanTrack.mode).toBe("hidden");
+});
+
 it.each([["www.netflix.com", "player-timedtext-text-container"], ["www.amazon.de", "atvwebplayersdk-captions-text"],
   ["www.primevideo.com", "atvwebplayersdk-captions-text"]])("reads displayed player caption text on %s", (host, className) => {
   const { video } = player(false);

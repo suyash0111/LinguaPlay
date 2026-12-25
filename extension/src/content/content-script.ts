@@ -14,6 +14,7 @@ import type { SaveVocabularyRequest, SaveVocabularyResponse, VocabularyDraft } f
 import type { PlaybackBackendRequest, PlaybackShortcutKeys } from "../shared/learningPlayback";
 import { SubtitleSession, type SubtitleSessionStatus } from "../subtitles/SubtitleSession";
 import { defaultShortcuts, registerPlaybackShortcuts, validateShortcuts } from "./playbackShortcuts";
+import type { TabStateResponse, TabStateUpdate } from "../shared/tabState";
 
 
 let subtitleSession: SubtitleSession | null = null;
@@ -30,6 +31,8 @@ let updatedShortcuts = false;
 let currentAdapter: VideoAdapter | null = null;
 let sessionTimer: number | undefined;
 let requestedShortcuts = false;
+let tabEnabled: boolean | undefined;
+const audioConnections = new Set<() => void>();
 
 function diagnostics(adapter: VideoAdapter | null): ContentDiagnostics {
   if (!adapter) {
@@ -132,6 +135,16 @@ async function handleRequest(request: ContentRequest): Promise<ContentResponse> 
     if (!adapter || !subtitleSession) throw new Error("Open a timed subtitle track first.");
     subtitleSession.setSourceLanguage(request.id, request.language);
   }
+  if (request.type === "LINGUAPLAY_SELECT_ENGLISH_TRACK" || request.type === "LINGUAPLAY_SHOW_PREPARED_ENGLISH") {
+    if (!adapter || !subtitleSession) throw new Error("Open a video to prepare its English subtitles.");
+    if (request.type === "LINGUAPLAY_SELECT_ENGLISH_TRACK") {
+      const media = adapter.getMediaInfo();
+      if (request.mediaKey !== (media.mediaId ?? media.url)) throw new Error("The video changed. Prepare the current video.");
+      await subtitleSession.selectTrackForEnglish();
+    } else {
+      subtitleSession.showPreparedEnglish(request.id);
+    }
+  }
   if (request.type === "LINGUAPLAY_GET_TRANSLATION_TRACK" ||
       request.type === "LINGUAPLAY_APPLY_TRANSLATIONS") {
     if (!adapter || !subtitleSession) {
@@ -148,19 +161,24 @@ async function handleRequest(request: ContentRequest): Promise<ContentResponse> 
 }
 
 chrome.runtime.onMessage.addListener(
-  (request: ContentRequest | {type: "LINGUAPLAY_PROBE"} | {type: "LINGUAPLAY_RELEASE"}, _sender, sendResponse) => {
+  (request: ContentRequest | TabStateUpdate | {type: "LINGUAPLAY_PROBE"} | {type: "LINGUAPLAY_RELEASE"}, _sender, sendResponse) => {
+    if (request.type === "LINGUAPLAY_TAB_STATE_CHANGED") {
+      applyTabState(request.enabled);
+      sendResponse({ ok: true });
+      return;
+    }
     if (request.type === "LINGUAPLAY_PROBE") {
-      const video = findActiveVideoAdapter()?.getVideo();
+      const video = tabEnabled ? findActiveVideoAdapter()?.getVideo() : undefined;
       sendResponse({ detected: !!video, area: video ? visibleArea(video) : 0, playing: video && !video.paused });
       return;
     }
     if (request.type === "LINGUAPLAY_RELEASE") {
-      window.clearInterval(sessionTimer);
-      sessionTimer = undefined;
-      subtitleSession?.stop();
-      subtitleSession = null;
-      currentAdapter = null;
+      releasePlayer();
       sendResponse({ ok: true });
+      return;
+    }
+    if (!tabEnabled) {
+      sendResponse({ ok: false, error: "LinguaPlay is turned off in this tab." });
       return;
     }
     void handleRequest(request)
@@ -176,8 +194,12 @@ chrome.runtime.onMessage.addListener(
 chrome.runtime.onConnect.addListener(port => {
   if (port.name !== "linguaplay-audio-captions") return;
   const adapter = synchronizePlayer();
-  if (adapter && subtitleSession) attachAudioCaptions(port, adapter, subtitleSession);
-  else port.disconnect();
+  if (!adapter || !subtitleSession) { port.disconnect(); return; }
+  const close = attachAudioCaptions(port, adapter, subtitleSession);
+  if (close) {
+    audioConnections.add(close);
+    port.onDisconnect.addListener(() => { audioConnections.delete(close); });
+  }
 });
 
 async function lookupWord(selection: WordSelection) {
@@ -216,6 +238,7 @@ registerPlaybackShortcuts(window, () => shortcuts, (action) => {
 });
 
 function synchronizePlayer(): VideoAdapter | null {
+  if (!tabEnabled) return null;
   const videoAdapter = findActiveVideoAdapter();
   if (sessionTimer === undefined) sessionTimer = window.setInterval(synchronizePlayer, 1000);
   if (currentAdapter === videoAdapter) return currentAdapter;
@@ -247,4 +270,23 @@ function synchronizePlayer(): VideoAdapter | null {
   return videoAdapter;
 }
 
-if (window === window.top && hasDedicatedPlayer()) synchronizePlayer();
+function releasePlayer() {
+  window.clearInterval(sessionTimer);
+  sessionTimer = undefined;
+  subtitleSession?.stop();
+  subtitleSession = null;
+  currentAdapter = null;
+  audioConnections.forEach(close => close());
+  audioConnections.clear();
+}
+
+function applyTabState(enabled: boolean) {
+  if (tabEnabled === enabled) return;
+  tabEnabled = enabled;
+  if (!enabled) releasePlayer();
+  else if (window === window.top && hasDedicatedPlayer()) synchronizePlayer();
+}
+
+void chrome.runtime.sendMessage({ type: "LINGUAPLAY_GET_TAB_STATE" }).then((response: TabStateResponse) => {
+  if (tabEnabled === undefined && response?.ok) applyTabState(response.enabled);
+}).catch(() => undefined);

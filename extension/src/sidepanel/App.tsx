@@ -15,6 +15,7 @@ import { LearningControls } from "./LearningControls";
 import { AudioCaptionControl } from "./AudioCaptionControl";
 import { findPlayerFrame, type PlayerFrame } from "./playerFrame";
 import type { LearningCommand, PlaybackShortcutKeys } from "../shared/learningPlayback";
+import { isTabEnabled, type TabStateResponse } from "../shared/tabState";
 
 
 const EMPTY_DIAGNOSTICS: ContentDiagnostics = {
@@ -78,36 +79,83 @@ export function App() {
   const [backend, setBackend] = useState<BackendHealth | null>(null);
   const [contentError, setContentError] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [selectedTab, setSelectedTab] = useState<{ id: number; enabled: boolean } | null>(null);
+  const [switchingTabState, setSwitchingTabState] = useState(false);
+  const [tabStateError, setTabStateError] = useState<string | null>(null);
   const [subtitleImportError, setSubtitleImportError] = useState<string | null>(null);
   const [subtitleDisplayError, setSubtitleDisplayError] = useState<string | null>(null);
   const [importingFile, setImportingFile] = useState(false);
   const [translationJob, setTranslationJob] = useState<{ id: string; running: boolean; error?: string } | null>(null);
+  const [englishPreparation, setEnglishPreparation] = useState<{
+    mediaKey: string; documentId: string; state: "working" | "ready" | "error"; trackId?: string; error?: string;
+  } | null>(null);
   const attemptedTranslations = useRef(new Set<string>());
-  const pendingTranslations = useRef(new Set<string>());
+  const pendingTranslations = useRef(new Map<string, Promise<boolean>>());
   const fileInput = useRef<HTMLInputElement>(null);
   const player = useRef<PlayerFrame | null>(null);
+  const tabStateRevision = useRef(0);
+  const changingTabState = useRef(false);
   const sendToContent = useCallback(async (request: ContentRequest, target = player.current) =>
     (await requestContent(request, target)).diagnostics, []);
 
   const refreshVideo = useCallback(async () => {
+    if (changingTabState.current) return;
+    const revision = tabStateRevision.current;
+    const current = () => revision === tabStateRevision.current;
     try {
       const tabId = await activeTabId();
+      const enabled = await isTabEnabled(tabId);
+      if (await activeTabId() !== tabId || !current()) return;
+      setSelectedTab({ id: tabId, enabled });
+      if (!enabled) {
+        player.current = null;
+        setDiagnostics(EMPTY_DIAGNOSTICS);
+        setContentError(null);
+        return;
+      }
       const target = await findPlayerFrame(tabId, player.current?.documentId);
-      if (await activeTabId() !== tabId) return;
+      if (await activeTabId() !== tabId || !current()) return;
       const old = player.current;
       if (old?.tabId === tabId && old.documentId !== target?.documentId) {
         void chrome.tabs.sendMessage(tabId, { type: "LINGUAPLAY_RELEASE" }, { documentId: old.documentId }).catch(() => undefined);
       }
       player.current = target;
       const next = target ? await sendToContent({ type: "LINGUAPLAY_GET_DIAGNOSTICS" }, target) : EMPTY_DIAGNOSTICS;
+      if (!current()) return;
       setDiagnostics(next);
       setContentError(target ? null : "Start playback or scroll the video into view so LinguaPlay can detect it.");
     } catch (error) {
+      if (!current()) return;
       player.current = null;
       setDiagnostics(EMPTY_DIAGNOSTICS);
       setContentError(error instanceof Error ? error.message : "Open a video page and refresh the tab.");
     }
   }, [sendToContent]);
+
+  const toggleTab = async () => {
+    if (!selectedTab || changingTabState.current) return;
+    changingTabState.current = true;
+    tabStateRevision.current++;
+    setSwitchingTabState(true);
+    setTabStateError(null);
+    const { id, enabled } = selectedTab;
+    try {
+      if (await activeTabId() !== id) throw new Error("Select the video tab and try again.");
+      const reply: TabStateResponse = await chrome.runtime.sendMessage({
+        type: "LINGUAPLAY_SET_TAB_STATE", tabId: id, enabled: !enabled,
+      });
+      if (!reply.ok) throw new Error(reply.error);
+      player.current = null;
+      setDiagnostics(EMPTY_DIAGNOSTICS);
+      setSelectedTab({ id, enabled: reply.enabled });
+    } catch (error) {
+      setTabStateError(error instanceof Error ? error.message : "Could not change LinguaPlay’s tab setting.");
+    } finally {
+      changingTabState.current = false;
+      setSwitchingTabState(false);
+      void refreshVideo();
+    }
+  };
 
   const refreshBackend = useCallback(async () => {
     const controller = new AbortController();
@@ -117,7 +165,7 @@ export function App() {
       setBackendError(null);
     } catch {
       setBackend(null);
-      setBackendError("Start the local backend at 127.0.0.1:8765.");
+      setBackendError("Click the LinguaPlay toolbar icon to start the backend. If it stays offline, check the automatic startup setup or run scripts/start-backend.ps1.");
     } finally {
       window.clearTimeout(timeout);
     }
@@ -152,6 +200,7 @@ export function App() {
   };
 
   const video = diagnostics.video;
+  const tabDisabled = selectedTab?.enabled === false;
   const subtitles = diagnostics.subtitles;
   const mediaKey = diagnostics.media?.mediaId ?? diagnostics.media?.url;
 
@@ -182,41 +231,76 @@ export function App() {
     }
   };
 
-  const translateSubtitles = useCallback(async (id: string) => {
-    if (pendingTranslations.current.has(id)) return;
+  const translateSubtitles = useCallback((id: string, target = player.current): Promise<boolean> => {
+    const pending = pendingTranslations.current.get(id);
+    if (pending) return pending;
     attemptedTranslations.current.add(id);
-    pendingTranslations.current.add(id);
     setTranslationJob({ id, running: true });
-    let error: string | undefined;
-    try {
-      const target = player.current;
-      const { translationTrack } = await requestContent({ type: "LINGUAPLAY_GET_TRANSLATION_TRACK" }, target);
-      if (translationTrack?.id !== id) return;
-      const translations = await backendClient.translateSubtitles(translationTrack.source, translationTrack.texts);
-      const next = await sendToContent({
-        type: "LINGUAPLAY_APPLY_TRANSLATIONS", id, translations,
-      }, target);
-      if (target?.documentId === player.current?.documentId) {
-        setDiagnostics((current) => current.subtitles.translationId === id ? next : current);
+    const job = (async () => {
+      let error: string | undefined;
+      try {
+        const { translationTrack } = await requestContent({ type: "LINGUAPLAY_GET_TRANSLATION_TRACK" }, target);
+        if (translationTrack?.id !== id) throw new Error("The subtitle track changed. Try again for the current video.");
+        const translations = await backendClient.translateSubtitles(translationTrack.source, translationTrack.texts);
+        const next = await sendToContent({
+          type: "LINGUAPLAY_APPLY_TRANSLATIONS", id, translations,
+        }, target);
+        if (target?.documentId === player.current?.documentId) {
+          setDiagnostics((current) => current.subtitles.translationId === id ? next : current);
+        }
+        return true;
+      } catch (failure) {
+        error = failure instanceof Error ? failure.message : "Could not translate the subtitles.";
+        return false;
+      } finally {
+        pendingTranslations.current.delete(id);
+        setTranslationJob(current => current?.id === id ? { id, running: false, error } : current);
       }
-    } catch (failure) {
-      error = failure instanceof Error ? failure.message : "Could not translate the subtitles.";
-    } finally {
-      pendingTranslations.current.delete(id);
-      setTranslationJob((current) => current?.id === id ? { id, running: false, error } : current);
-    }
+    })();
+    pendingTranslations.current.set(id, job);
+    return job;
   }, [backendClient, sendToContent]);
 
   const { translationId, translationSource, displayMode, translatedCueCount } = subtitles;
   const activeTranslation = translationJob && translationJob.id === translationId ? translationJob : null;
   const backendReady = backend?.status === "ok";
+  const preparation = englishPreparation?.mediaKey === mediaKey &&
+    englishPreparation?.documentId === player.current?.documentId ? englishPreparation : null;
+  const preparingEnglish = preparation?.state === "working";
   useEffect(() => {
-    if (backendReady && translationId && translationSource && !translatedCueCount &&
+    if (!preparingEnglish && backendReady && translationId && translationSource && !translatedCueCount &&
         (displayMode === "both" || displayMode === "translation") &&
         !attemptedTranslations.current.has(translationId)) {
       void translateSubtitles(translationId);
     }
-  }, [backendReady, translationId, translationSource, translatedCueCount, displayMode, translateSubtitles]);
+  }, [preparingEnglish, backendReady, translationId, translationSource, translatedCueCount, displayMode, translateSubtitles]);
+
+  const prepareEnglish = async () => {
+    const target = player.current;
+    if (!target || !mediaKey || preparingEnglish) return;
+    const request = { mediaKey, documentId: target.documentId, state: "working" as const };
+    setEnglishPreparation(request);
+    const updateDiagnostics = (next: ContentDiagnostics) => {
+      setDiagnostics(current => player.current?.documentId === target.documentId &&
+        (current.media?.mediaId ?? current.media?.url) === mediaKey ? next : current);
+    };
+    try {
+      const selected = await sendToContent({ type: "LINGUAPLAY_SELECT_ENGLISH_TRACK", mediaKey }, target);
+      updateDiagnostics(selected);
+      const track = selected.subtitles;
+      if (!track.translationId) throw new Error("The video has no timed track to prepare.");
+      if (track.translationSource === "de" && track.translatedCueCount !== track.cueCount &&
+          !await translateSubtitles(track.translationId, target)) {
+        throw new Error("English preparation could not finish. Check the translation status below.");
+      }
+      const ready = await sendToContent({ type: "LINGUAPLAY_SHOW_PREPARED_ENGLISH", id: track.translationId }, target);
+      updateDiagnostics(ready);
+      setEnglishPreparation(current => current === request ? { ...request, state: "ready", trackId: track.translationId } : current);
+    } catch (failure) {
+      const error = failure instanceof Error ? failure.message : "Could not prepare English subtitles.";
+      setEnglishPreparation(current => current === request ? { ...request, state: "error", error } : current);
+    }
+  };
 
   const importTranscript = async () => {
     try {
@@ -257,6 +341,14 @@ export function App() {
         </div>
       </header>
 
+      <div className="controls controls--single">
+        <button disabled={!selectedTab || switchingTabState} onClick={() => void toggleTab()}>
+          {tabDisabled ? "Turn on LinguaPlay in this tab" : "Turn off LinguaPlay in this tab"}
+        </button>
+      </div>
+      {tabStateError && <p className="notice" role="status">{tabStateError}</p>}
+      {tabDisabled ? <p className="notice" role="status">LinguaPlay is off in this tab.</p> : <>
+      <AudioCaptionControl target={player.current} mediaKey={mediaKey} backend={backendClient} connected={backendReady} />
       <a className="open-local-player" href="./local-player.html" target="_blank" rel="noopener">Open local player</a>
 
       <section className="card" aria-labelledby="now-playing-title">
@@ -281,7 +373,7 @@ export function App() {
           </button>
           <button
             className="primary-button"
-            disabled={!video.detected}
+            disabled={!video.detected || (preparingEnglish && video.paused)}
             onClick={() => void controlVideo({ command: video.paused ? "play" : "pause" })}
           >
             {video.paused ? "Play" : "Pause"}
@@ -318,7 +410,16 @@ export function App() {
             idleText={subtitles.state}
           />
         </div>
-        <AudioCaptionControl target={player.current} mediaKey={mediaKey} backend={backendClient} connected={backendReady} />
+        <div className="controls controls--single">
+          <button disabled={!video.detected || preparingEnglish || importingFile} onClick={() => void prepareEnglish()}>
+            {preparingEnglish ? "Preparing English subtitles…" : "Prepare English before playback"}
+          </button>
+        </div>
+        {preparingEnglish && <p className="notice" role="status">Wait for English subtitles to be ready before starting the video.</p>}
+        {preparation?.state === "ready" && preparation.trackId === translationId && (
+          <p className="notice" role="status">English subtitles ready.{video.paused ? " Press Play when you’re ready." : ""}</p>
+        )}
+        {preparation?.state === "error" && <p className="notice" role="status">{preparation.error}</p>}
         <label className="subtitle-display">
           <span>Subtitle display</span>
           <select
@@ -412,6 +513,7 @@ export function App() {
       <LearningControls diagnostics={diagnostics} onCommand={controlLearning} onSaveShortcuts={saveShortcuts}
         onRate={(rate) => void controlVideo({ command: "setPlaybackRate", rate })} />
       <VocabularyPanel backend={backendClient} />
+      </>}
     </main>
   );
 }

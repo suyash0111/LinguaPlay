@@ -16,6 +16,8 @@ export type ContentRequest =
   | { type: "LINGUAPLAY_IMPORT_OPEN_TRACK" }
   | { type: "LINGUAPLAY_IMPORT_SUBTITLE_FILE"; mediaKey: string; filename: string; text: string }
   | { type: "LINGUAPLAY_GET_TRANSLATION_TRACK" }
+  | { type: "LINGUAPLAY_SELECT_ENGLISH_TRACK"; mediaKey: string }
+  | { type: "LINGUAPLAY_SHOW_PREPARED_ENGLISH"; id: string }
   | { type: "LINGUAPLAY_SET_SOURCE_LANGUAGE"; id: string; language: TranslationLanguage }
   | { type: "LINGUAPLAY_APPLY_TRANSLATIONS"; id: string; translations: string[] }
   | { type: "LINGUAPLAY_SET_SUBTITLE_DISPLAY"; mode: SubtitleDisplayMode }

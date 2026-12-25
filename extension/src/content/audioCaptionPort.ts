@@ -13,13 +13,18 @@ export function attachAudioCaptions(port: chrome.runtime.Port, adapter: VideoAda
   let output: ReturnType<SubtitleSession["beginAudioCaptions"]> | undefined;
   const events = new AbortController();
   const cleanup = () => { events.abort(); output?.close(); output = undefined; };
+  const close = () => {
+    if (events.signal.aborted) return;
+    cleanup();
+    port.disconnect();
+  };
   const current = () => {
     const info = adapter.getMediaInfo();
     return video.isConnected && adapter.getVideo() === video && (info.mediaId ?? info.url) === key &&
       (!output || session.getStatus().state === "listening");
   };
   const state = (discontinuity = false) => {
-    if (!current()) { cleanup(); port.disconnect(); return; }
+    if (!current()) { close(); return; }
     const playing = !video.paused && !video.ended && !video.seeking && !waiting &&
       !adapter.isAdPlaying?.() && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
     if (discontinuity || playing !== wasPlaying) {
@@ -32,8 +37,9 @@ export function attachAudioCaptions(port: chrome.runtime.Port, adapter: VideoAda
   };
   port.onDisconnect.addListener(cleanup);
   port.onMessage.addListener((message: { type: string; key?: string; epoch?: number; track?: SubtitleTrack }) => {
+    if (events.signal.aborted) return;
     if (message.type === "start" && !output) {
-      if (message.key !== key || !current()) { port.disconnect(); return; }
+      if (message.key !== key || !current()) { close(); return; }
       output = session.beginAudioCaptions();
       const options = { signal: events.signal };
       for (const event of ["playing", "seeked", "pause", "ended"]) {
@@ -48,4 +54,5 @@ export function attachAudioCaptions(port: chrome.runtime.Port, adapter: VideoAda
       output?.add(message.track, wasPlaying && message.epoch === epoch);
     }
   });
+  return close;
 }

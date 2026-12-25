@@ -14,7 +14,7 @@ it("observes user seeks and rate changes without driving playback or disconnecti
   const message = vi.fn(), disconnect = vi.fn(), close = vi.fn(), postMessage = vi.fn();
   const port = { onMessage: { addListener: message }, onDisconnect: { addListener: close },
     disconnect, postMessage } as unknown as chrome.runtime.Port;
-  attachAudioCaptions(port, adapter, session);
+  const stop = attachAudioCaptions(port, adapter, session);
   const receive = message.mock.calls[0][0];
   try {
     receive({ type: "start", key: "movie" });
@@ -32,6 +32,12 @@ it("observes user seeks and rate changes without driving playback or disconnecti
     expect(output.add).toHaveBeenLastCalledWith(track, false);
     expect(video.currentTime).toBe(50);
     expect(disconnect).not.toHaveBeenCalled();
+    stop?.();
+    stop?.();
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(output.close).toHaveBeenCalledOnce();
+    receive({ type: "caption", epoch: firstEpoch, track });
+    expect(output.add).toHaveBeenCalledTimes(1);
   } finally { close.mock.calls[0][0](); video.remove(); }
   expect(play).not.toHaveBeenCalled();
   expect(pause).not.toHaveBeenCalled();
