@@ -8,6 +8,7 @@
   padding: 0 5% 11%;
   pointer-events: none;
   box-sizing: border-box;
+  container-type: inline-size;
 }
 
 #linguaplay-subtitle-overlay[data-position="middle"] {
@@ -23,19 +24,21 @@
 #linguaplay-subtitle-overlay .linguaplay-subtitle {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-width: min(90%, 1100px);
+  gap: 0.22em;
+  max-width: min(94%, 46ch);
   border-radius: 8px;
-  padding: 8px 14px;
+  padding: 0.3em 0.6em;
   color: #fff;
   background: rgba(5, 10, 8, 0.82);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
   font-family: Arial, Helvetica, sans-serif;
-  font-size: clamp(18px, 2.15vw, 36px);
+  font-size: clamp(15px, 3cqw, 34px);
   font-weight: var(--linguaplay-font-weight, 650);
-  line-height: 1.3;
+  line-height: 1.28;
   text-align: center;
   white-space: pre-line;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
   text-shadow: 0 1px 2px #000;
 }
 
@@ -45,16 +48,16 @@
 }
 
 #linguaplay-subtitle-overlay .linguaplay-subtitle__translation {
-  font-size: calc(1em + 1pt);
+  font-size: 0.93em;
 }
 
 
 #linguaplay-subtitle-overlay .linguaplay-subtitle[data-font-size="small"] {
-  font-size: clamp(14px, 1.6vw, 27px);
+  font-size: clamp(13px, 2.4cqw, 27px);
 }
 
 #linguaplay-subtitle-overlay .linguaplay-subtitle[data-font-size="large"] {
-  font-size: clamp(22px, 2.7vw, 45px);
+  font-size: clamp(18px, 3.8cqw, 42px);
 }
 
 #linguaplay-subtitle-overlay .linguaplay-subtitle[data-font-weight="regular"] {
@@ -84,8 +87,8 @@
 }
 
 #linguaplay-subtitle-overlay .linguaplay-subtitle[data-line-spacing="wide"] {
-  gap: 8px;
-  line-height: 1.5;
+  gap: 0.42em;
+  line-height: 1.44;
 }
 
 #linguaplay-subtitle-overlay .linguaplay-subtitle[hidden],
@@ -103,13 +106,13 @@
   background: transparent;
   font: inherit;
   text-shadow: inherit;
-  text-decoration: underline dotted;
-  text-underline-offset: 0.17em;
+  text-decoration: none;
 }
 
 #linguaplay-subtitle-overlay .linguaplay-subtitle__word:hover,
 #linguaplay-subtitle-overlay .linguaplay-subtitle__word:focus-visible {
   color: #bff5d3;
+  text-decoration: underline;
   outline: 2px solid #bff5d3;
   outline-offset: 2px;
   border-radius: 3px;

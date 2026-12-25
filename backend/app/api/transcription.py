@@ -1,17 +1,29 @@
 from pathlib import Path
 from tempfile import TemporaryFile
+from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
-from ..transcription import TranscriptionUnavailable
+from ..transcription import TranscriptionOptions, TranscriptionUnavailable
 from ..transcription_jobs import TranscriptionBusy, TranscriptionJob, TranscriptionJobs
+from .request import require_json
 
 router = APIRouter(prefix="/transcription", tags=["transcription"])
 MAX_LOCAL_FILE_BYTES = 2 * 1024**3
 
 
+@router.post("/warm-up", status_code=202, dependencies=[Depends(require_json)])
+def warm_up_transcription(request: Request) -> None:
+    try:
+        request.app.state.transcription.warm_up()
+    except TranscriptionUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
 @router.post("", response_model=TranscriptionJob, status_code=202)
-async def start_transcription(request: Request) -> TranscriptionJob:
+async def start_transcription(
+    request: Request, language: Literal["de", "en"] | None = None, live: bool = False
+) -> TranscriptionJob:
     content_type = request.headers.get("content-type", "").lower().strip()
     if content_type != "application/octet-stream":
         raise HTTPException(
@@ -50,7 +62,9 @@ async def start_transcription(request: Request) -> TranscriptionJob:
                 status_code=400, detail="The selected media file is empty."
             )
         media.seek(0)
-        job = jobs.start(job_id, media)
+        job = jobs.start(
+            job_id, media, TranscriptionOptions(language=language, live=live)
+        )
         started = True
         return job
     finally:

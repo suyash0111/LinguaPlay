@@ -1,5 +1,5 @@
 import type { BackendClient } from "../api/BackendClient";
-import type { TranscriptionResult } from "../shared/transcription";
+import type { SpokenLanguage, TranscriptionResult } from "../shared/transcription";
 import type { SubtitleTrack } from "../subtitles/models";
 import type { PlayerFrame } from "./playerFrame";
 
@@ -50,12 +50,12 @@ export function speechTrack(speech: TranscriptionResult, id: string, start: numb
     const to = Math.min(duration, segment.end);
     const original = segment.text.trim();
     if (!original || !(to > from)) return [];
-    return [{ id: id + ":" + index, start: start + from * rate, end: start + to * rate, original }];
+    return [{ id: id + ":" + index, start: start + from * rate, end: start + to * rate, original, language: speech.language }];
   });
   return { id, language: speech.language, source: "tab-audio", cues };
 }
 
-export async function listenToTab(target: PlayerFrame, key: string, backend: BackendClient,
+export async function listenToTab(target: PlayerFrame, key: string, backend: BackendClient, language: SpokenLanguage,
     signal: AbortSignal, status: (text: string) => void): Promise<void> {
   let id: string;
   try {
@@ -65,6 +65,7 @@ export async function listenToTab(target: PlayerFrame, key: string, backend: Bac
       (error instanceof Error ? error.message : ""));
   }
   signal.throwIfAborted();
+  void backend.warmSpeech(signal).catch(() => undefined);
   const audio = { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: id } } as MediaTrackConstraints;
   const stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
   let context: AudioContext | undefined;
@@ -73,11 +74,15 @@ export async function listenToTab(target: PlayerFrame, key: string, backend: Bac
   let closed = false;
   let playback: Playback | undefined;
   const pending: AudioWindow[] = [];
+  const translations: { track: SubtitleTrack; epoch: number; source: "de" | "en" }[] = [];
+  const translationController = new AbortController();
   const recognized = new RecognizedRanges();
   let skipped = 0;
+  let hasAudibleAudio = false;
   let lastAudio = 0;
   let watchdog: number | undefined;
   let pumpRunning = false;
+  let translating = false;
   let stop!: (reason?: Error) => void;
   const done = new Promise<Error | undefined>(resolve => { stop = resolve; });
   let audioReleased = false;
@@ -89,10 +94,33 @@ export async function listenToTab(target: PlayerFrame, key: string, backend: Bac
   };
   const aborted = () => {
     job?.abort();
+    translationController.abort();
     releaseAudio();
     stop();
   };
   signal.addEventListener("abort", aborted, { once: true });
+
+  async function translatePending() {
+    if (translating) return;
+    translating = true;
+    try {
+      while (translations.length && !translationController.signal.aborted) {
+        const { track, epoch, source } = translations.shift()!;
+        try {
+          const translated = await backend.translateSubtitles(
+            source, track.cues.map(cue => cue.original), translationController.signal,
+          );
+          if (closed || translationController.signal.aborted) return;
+          const bilingual = { ...track, cues: track.cues.map((cue, index) => ({ ...cue, translation: translated[index] })) };
+          port?.postMessage({ type: "caption", epoch, track: bilingual });
+        } catch (error) {
+          if (!closed && !translationController.signal.aborted && epoch === playback?.epoch) {
+            status(error instanceof Error ? error.message : "Local translation is unavailable.");
+          }
+        }
+      }
+    } finally { translating = false; }
+  }
 
   async function processWindow(chunk: AudioWindow) {
     const duration = chunk.samples.length / chunk.sampleRate;
@@ -103,27 +131,25 @@ export async function listenToTab(target: PlayerFrame, key: string, backend: Bac
     const timeout = window.setTimeout(() => controller.abort(new Error("Local recognition took over a minute. Start captions again to resume.")), 60000);
     const current = () => !closed && !signal.aborted;
     try {
-      status("Recognizing speech locally…");
-      const speech = await backend.transcribeWindow(waveFile(chunk.samples, chunk.sampleRate), controller.signal);
+      if (chunk.epoch === playback?.epoch) status("Recognizing speech locally…");
+      const speech = await backend.transcribeWindow(waveFile(chunk.samples, chunk.sampleRate), controller.signal, language);
       if (!current()) return;
-      if (!speech) { status("Listening for speech…"); return; }
+      if (!speech) {
+        if (chunk.epoch === playback?.epoch) status("Listening for speech…");
+        return;
+      }
       const track = speechTrack(speech, crypto.randomUUID(), chunk.start, duration, chunk.rate);
       if (!track.cues.length) return;
-      const publish = () => port?.postMessage({ type: "caption", epoch: chunk.epoch, track });
-      publish();
-      if (track.language === "de") {
-        try {
-          const translations = await backend.translateSubtitles("de", track.cues.map(c => c.original), controller.signal);
-          if (!current()) return;
-          track.cues.forEach((cue, i) => { cue.translation = translations[i]; });
-          publish();
-        } catch (error) {
-          if (current()) status("Showing German. " + (error instanceof Error ? error.message : "English translation is unavailable."));
-          return;
-        }
+      port?.postMessage({ type: "caption", epoch: chunk.epoch, track });
+      if (track.language === "de" || track.language === "en") {
+        if (translations.length === 4) translations.shift();
+        translations.push({ track, epoch: chunk.epoch, source: track.language });
+        void translatePending();
       }
       recognized.remember(chunk.start, end);
-      status(skipped ? "Captioning live. Skipped audio windows while catching up: " + skipped : "Captioning live.");
+      if (chunk.epoch === playback?.epoch) {
+        status(skipped ? "Captioning live. Skipped audio windows while catching up: " + skipped : "Captioning live.");
+      }
     } finally {
       window.clearTimeout(timeout);
       job = undefined;
@@ -164,17 +190,21 @@ export async function listenToTab(target: PlayerFrame, key: string, backend: Bac
       const elapsed = state.playing ? Math.max(0, (now - state.measuredAt) / 1000) : 0;
       node.port.postMessage({ ...state, position: state.position + elapsed * state.rate, audioTime: context!.currentTime });
       if (changed) {
+        if (state.playing) pending.length = 0;
         lastAudio = performance.now();
         status(state.playing ? "Listening for speech…" : "Waiting for playback.");
       }
     });
     node.port.onmessage = ({ data }: MessageEvent<AudioWindow>) => {
       if (closed || signal.aborted) return;
+      if (playback?.playing && data.epoch !== playback.epoch) return;
       lastAudio = performance.now();
       if (data.peak < 0.0001) {
-        status("No audible tab audio. Check the volume. The player may restrict audio sharing.");
+        status(hasAudibleAudio ? "Listening for speech…" :
+          "No audible tab audio. Check the volume. The player may restrict audio sharing.");
         return;
       }
+      hasAudibleAudio = true;
       if (recognized.contains(data.start, data.start + data.samples.length / data.sampleRate * data.rate)) return;
       if (pending.length === 3) { pending.shift(); skipped++; }
       pending.push(data);
@@ -197,6 +227,8 @@ export async function listenToTab(target: PlayerFrame, key: string, backend: Bac
     window.clearInterval(watchdog);
     signal.removeEventListener("abort", aborted);
     pending.length = 0;
+    translations.length = 0;
+    translationController.abort();
     job?.abort();
     port?.disconnect();
     releaseAudio();

@@ -148,7 +148,7 @@ describe("SubtitleSession", () => {
     session.stop();
   });
 
-  it("honors imported timestamps while listening and restores the imported track on stop", async () => {
+  it("keeps supplied wording out of audio mode and restores the imported track on stop", async () => {
     const host = document.createElement("div");
     document.body.append(host);
     const session = new SubtitleSession(createVideoAdapter(host, () => 1), createSubtitleProvider([]));
@@ -158,13 +158,36 @@ describe("SubtitleSession", () => {
     const track = { id: "speech", source: "tab-audio", language: "de",
       cues: [{ id: "line", start: 0, end: 2, original: "Guten Tag.", translation: "Hello." }] };
     audio.add(track, true);
-    expect(host.textContent).toContain("Importiert");
+    expect(host.textContent).toBe("Guten Tag.Hello.");
     session.setDisplayMode("hidden");
     expect(host.querySelector<HTMLElement>(".linguaplay-subtitle")?.hidden).toBe(true);
     audio.close();
     audio.add(track, false);
     expect(session.getStatus().state).toBe("file");
     expect(session.getTimedCues()[0].original).toBe("Importiert");
+    session.stop();
+  });
+
+  it("shows new speech during playback even if a different timed track covers that passage", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const session = new SubtitleSession(createVideoAdapter(host, () => 3), createSubtitleProvider([]));
+    await session.start();
+    session.importFile("de.srt", "1\n00:00:00,000 --> 00:00:08,000\nAndere Formulierung");
+    const audio = session.beginAudioCaptions();
+    expect(host.textContent).toBe("");
+    audio.add({ id: "speech", source: "tab-audio", language: "en", cues: [
+      { id: "phrase", start: 1.1, end: 2.5, original: "Listen closely." },
+    ] }, true);
+    expect(host.textContent).toBe("Listen closely.");
+    audio.add({ id: "speech", source: "tab-audio", language: "en", cues: [
+      { id: "phrase", start: 1.1, end: 2.5, original: "Listen closely.", translation: "Hör genau hin." },
+    ] }, true);
+    expect(host.querySelector(".linguaplay-subtitle__translation")?.getAttribute("lang")).toBe("de");
+    expect(host.textContent).toBe("Listen closely.Hör genau hin.");
+    audio.refresh();
+    expect(host.textContent).toBe("");
+    audio.close();
     session.stop();
   });
 

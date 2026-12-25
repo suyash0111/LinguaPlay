@@ -6,7 +6,7 @@ export class AudioCaptionHistory {
   readonly clock = new SubtitleSynchronizer();
   private readonly cues = new Map<string, SubtitleCue>();
   private ordered: SubtitleCue[] = [];
-  private language = "und";
+  private readonly languages = new Set<string>();
 
   add(track: SubtitleTrack): SubtitleCue | undefined {
     let changed = false;
@@ -31,12 +31,12 @@ export class AudioCaptionHistory {
         else end = known.start;
       }
       if (start >= end) continue;
-      latest = { ...cue, start, end };
+      latest = { ...cue, start, end, language: cue.language ?? track.language };
       this.cues.set(cue.id, latest);
       changed = true;
     }
     if (changed) {
-      this.language = track.language;
+      this.languages.add(track.language);
       this.ordered = [...this.cues.values()].sort((a, b) => a.start - b.start);
       this.clock.setTrack(this.track());
     }
@@ -44,6 +44,7 @@ export class AudioCaptionHistory {
   }
 
   track(): SubtitleTrack {
-    return { id: "heard-speech", language: this.language, source: "tab-audio", cues: this.ordered };
+    const language = this.languages.size === 1 ? [...this.languages][0] : "und";
+    return { id: "heard-speech", language, source: "tab-audio", cues: this.ordered };
   }
 }

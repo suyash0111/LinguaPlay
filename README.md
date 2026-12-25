@@ -125,15 +125,17 @@ On YouTube, open the German transcript if the player’s timed track is unavaila
 
 ## Generate captions while a web video plays
 
-Reload the unpacked extension, refresh the video page, and click the **LinguaPlay toolbar icon on that tab**. Under **Subtitles**, select **Both** and **Generate captions from tab audio**, then play the video. Keep the side panel open. The local speech model detects the spoken language. German speech gets German captions followed by an English translation. English speech gets one English line. Player CC is optional.
+Reload the unpacked extension, refresh the video page, and click the **LinguaPlay toolbar icon on that tab**. Under **Subtitles**, select **Both**, choose **German** or **English** for the spoken audio if you know it, and select **Generate captions from tab audio**. Use **Detect from speech** if the spoken language varies. Keep the side panel open. The original speech appears first, followed by its English or German translation when the corresponding model is installed.
 
-The video plays continuously while LinguaPlay listens. Seek and change speed using the site's controls. Each audio window carries its position and playback rate, so recognized cues stay attached to their place in the video. On first hearing a passage, speech recognition and translation take time. When you replay it, both available lines follow the video clock. If you jump ahead, listening continues from the new position.
+The video plays continuously while LinguaPlay listens. Audio mode displays the speech it recognizes and restores any previously loaded timed subtitle track when you stop. If the site draws its own captions too, turn off its CC to display just the extension’s audio captions. Each audio window carries its position and playback rate. Newly heard speech needs processing time on the first pass. On replay, the available lines follow their original video timestamps. If you jump ahead, listening continues from the new position.
+
+Short pauses help LinguaPlay process speech sooner. It also brings up quiet clips and uses speech detection to focus on dialogue. Voices under a soundtrack or competing with each other can still be missed. For labels such as music, sound effects, and off-screen speakers, use an available closed-caption track that includes those details.
 
 **Stop listening to tab audio** ends capture and leaves the generated cues available for replay. To stop capture and remove LinguaPlay’s subtitles and shortcuts, choose **Turn off LinguaPlay in this tab**. Use **Turn on LinguaPlay in this tab** to resume using the extension. The setting lasts while the tab is open. Playback is controlled by the original video player.
 
 For precise first-pass timing or timestamps you have specified yourself, use **Import SRT or VTT** with a matching timed file. Browser or player restrictions can result in silent audio.
 
-The local speech model comes from `scripts/setup-transcription.ps1` and German-to-English translation from `scripts/setup-translation.ps1`. Start the local backend before using audio captions.
+The local speech model comes from `scripts/setup-transcription.ps1` and both translation directions come from `scripts/setup-translation.ps1`. Start or restart the local backend before using audio captions.
 
 ## Show German and English subtitles together
 

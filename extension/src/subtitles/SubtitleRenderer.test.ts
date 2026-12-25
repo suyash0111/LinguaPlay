@@ -3,6 +3,18 @@ import type { WordLookupResult } from "../shared/wordLookup";
 
 
 describe("SubtitleRenderer", () => {
+  it("cleans uneven spacing while preserving speaker line breaks", () => {
+    const renderer = new SubtitleRenderer(document.createElement("div"));
+    renderer.render({
+      id: "mixed", start: 1, end: 2, language: "en",
+      original: "  – Listen.\r\n\r\n\t – I hear you.  ",
+      translation: " \uFEFF– Hör\tzu.\n\n– Ich höre dich. ",
+    });
+    const [original, translation] = Array.from(renderer.getElement().children);
+    expect(original.textContent).toBe("– Listen.\n– I hear you.");
+    expect(translation.textContent).toBe("– Hör zu.\n– Ich höre dich.");
+    expect(translation.getAttribute("lang")).toBe("de");
+  });
   it("renders original and translated text using safe text content", () => {
     const container = document.createElement("div");
     const renderer = new SubtitleRenderer(container);

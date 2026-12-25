@@ -1,7 +1,7 @@
 import type { WordLookupResult, WordSelection } from "../shared/wordLookup";
 import type { SavedVocabulary, VocabularyDraft, VocabularyPage } from "../shared/vocabulary";
 import type { PlaybackShortcutKeys } from "../shared/learningPlayback";
-import type { TranscriptionJob } from "../shared/transcription";
+import type { SpokenLanguage, TranscriptionJob } from "../shared/transcription";
 import { oppositeLanguage, type TranslationLanguage } from "../shared/translation";
 
 export interface BackendHealth {
@@ -24,8 +24,11 @@ export class BackendClient {
     return (await response.json()) as BackendHealth;
   }
 
-  startTranscription(file: File, signal: AbortSignal): Promise<TranscriptionJob> {
-    return this.transcriptionRequest("", {
+  startTranscription(file: File, signal: AbortSignal, liveLanguage?: SpokenLanguage): Promise<TranscriptionJob> {
+    const query = new URLSearchParams();
+    if (liveLanguage) query.set("live", "true");
+    if (liveLanguage && liveLanguage !== "auto") query.set("language", liveLanguage);
+    return this.transcriptionRequest(liveLanguage ? `?${query}` : "", {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: file,
@@ -37,17 +40,25 @@ export class BackendClient {
     return this.transcriptionRequest(`/${encodeURIComponent(id)}`, { signal });
   }
 
-  async transcribeWindow(audio: File, signal: AbortSignal) {
+  async warmSpeech(signal: AbortSignal): Promise<void> {
+    await fetch(`${this.baseUrl}/transcription/warm-up`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal,
+    });
+  }
+
+  async transcribeWindow(audio: File, signal: AbortSignal, language: SpokenLanguage = "auto") {
     // Let the bounded upload return its job ID so a concurrent stop can cancel it.
     signal.throwIfAborted();
-    let job = await this.startTranscription(audio, AbortSignal.timeout(8_000));
+    let job = await this.startTranscription(audio, AbortSignal.timeout(8_000), language);
     const id = job.id;
     try {
       signal.throwIfAborted();
       while (["queued", "transcribing", "cancelling"].includes(job.status)) {
         signal.throwIfAborted();
-        await new Promise(resolve => setTimeout(resolve, 250));
         job = await this.readTranscription(id, signal);
+        if (job.status === "queued" || job.status === "transcribing" || job.status === "cancelling") {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
       }
       if (job.status === "complete" && job.track) return job.track;
       if (job.error === "No speech was detected in this file.") return null;

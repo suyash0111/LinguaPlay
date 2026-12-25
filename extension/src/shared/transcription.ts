@@ -1,3 +1,5 @@
+export type SpokenLanguage = "auto" | "de" | "en";
+
 export interface TranscribedSegment {
   start: number;
   end: number;

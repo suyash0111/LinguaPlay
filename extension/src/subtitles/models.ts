@@ -10,6 +10,7 @@ export interface SubtitleCue {
   start: number;
   end: number;
   original: string;
+  language?: string;
   translation?: string;
   tokens?: SubtitleToken[];
 }

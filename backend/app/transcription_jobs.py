@@ -1,5 +1,5 @@
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from threading import Event, Lock
@@ -12,6 +12,7 @@ from .transcription import (
     SpeechTrack,
     TranscriptionCancelled,
     TranscriptionFailed,
+    TranscriptionOptions,
     TranscriptionProvider,
     TranscriptionUnavailable,
 )
@@ -48,6 +49,14 @@ class TranscriptionJobs:
         self.lock = Lock()
         self.jobs: dict[str, Job] = {}
         self.active: str | None = None
+        self.preparation: Future[None] | None = None
+
+    def warm_up(self) -> None:
+        self.provider.check_available()
+        with self.lock:
+            previous = self.preparation
+            if previous is None or (previous.done() and previous.exception()):
+                self.preparation = self.executor.submit(self.provider.prepare)
 
     def reserve(self) -> str:
         self.provider.check_available()
@@ -67,10 +76,12 @@ class TranscriptionJobs:
                 del self.jobs[job_id]
                 self.active = None
 
-    def start(self, job_id: str, media: BinaryIO) -> TranscriptionJob:
+    def start(
+        self, job_id: str, media: BinaryIO, options: TranscriptionOptions
+    ) -> TranscriptionJob:
         with self.lock:
             job = self.jobs[job_id]
-            self.executor.submit(self._generate, job, media)
+            self.executor.submit(self._generate, job, media, options)
             return job.result
 
     def read(self, job_id: str) -> TranscriptionJob | None:
@@ -94,7 +105,9 @@ class TranscriptionJobs:
                 self.jobs[self.active].cancel.set()
         self.executor.shutdown(wait=True)
 
-    def _generate(self, job: Job, media: BinaryIO) -> None:
+    def _generate(
+        self, job: Job, media: BinaryIO, options: TranscriptionOptions
+    ) -> None:
         track = None
         error = None
         try:
@@ -102,7 +115,7 @@ class TranscriptionJobs:
                 if job.cancel.is_set():
                     raise TranscriptionCancelled
                 job.result = job.result.model_copy(update={"status": "transcribing"})
-            track = self.provider.transcribe(media, job.cancel)
+            track = self.provider.transcribe(media, job.cancel, options)
         except TranscriptionCancelled:
             job.cancel.set()
         except (TranscriptionFailed, TranscriptionUnavailable) as failure:

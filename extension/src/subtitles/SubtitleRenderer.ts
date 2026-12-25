@@ -15,6 +15,8 @@ export class SubtitleRenderer implements SubtitleRenderTarget {
   private readonly translationLine: HTMLDivElement;
   private readonly wordPopup: WordLookupPopup | null;
   private cue: SubtitleCue | null = null;
+  private originalLanguage = "";
+  private translationLanguage = "";
 
   constructor(
     private readonly container: HTMLElement,
@@ -32,9 +34,11 @@ export class SubtitleRenderer implements SubtitleRenderTarget {
 
     this.originalLine = documentRef.createElement("div");
     this.originalLine.className = "linguaplay-subtitle__original";
+    this.originalLine.dir = "auto";
 
     this.translationLine = documentRef.createElement("div");
     this.translationLine.className = "linguaplay-subtitle__translation";
+    this.translationLine.dir = "auto";
     this.translationLine.hidden = true;
 
     this.root.append(this.originalLine, this.translationLine);
@@ -49,6 +53,8 @@ export class SubtitleRenderer implements SubtitleRenderTarget {
   }
 
   setLineLanguages(original: string, translation: string): void {
+    this.originalLanguage = original;
+    this.translationLanguage = translation;
     this.originalLine.lang = original;
     this.translationLine.lang = translation;
   }
@@ -69,8 +75,11 @@ export class SubtitleRenderer implements SubtitleRenderTarget {
     this.wordPopup?.close();
     this.cue = cue;
     const visibleCue = this.mode === "hidden" ? null : cue;
-    const translation = this.mode === "original" ? "" : visibleCue?.translation ?? "";
-    const original = this.mode === "translation" && translation ? "" : visibleCue?.original ?? "";
+    const translation = this.mode === "original" ? "" : captionText(visibleCue?.translation);
+    const original = this.mode === "translation" && translation ? "" : captionText(visibleCue?.original);
+    const language = visibleCue?.language;
+    this.originalLine.lang = language ?? this.originalLanguage;
+    this.translationLine.lang = language === "de" ? "en" : language === "en" ? "de" : this.translationLanguage;
 
     if (visibleCue) this.root.dataset.cueId = visibleCue.id;
     else delete this.root.dataset.cueId;
@@ -78,7 +87,7 @@ export class SubtitleRenderer implements SubtitleRenderTarget {
     this.originalLine.hidden = !original;
     this.translationLine.textContent = translation;
     this.translationLine.hidden = !translation;
-    this.root.hidden = !visibleCue;
+    this.root.hidden = !original && !translation;
   }
 
   clear(): void {
@@ -96,7 +105,7 @@ export class SubtitleRenderer implements SubtitleRenderTarget {
 
   private renderOriginal(text: string, cue: SubtitleCue | null): void {
     const popup = this.wordPopup;
-    if (!text || !popup || !cue) {
+    if (!text || !popup || !cue || (cue.language && cue.language !== "de")) {
       this.originalLine.textContent = text;
       return;
     }
@@ -129,4 +138,9 @@ export class SubtitleRenderer implements SubtitleRenderTarget {
 }
 
 const germanWords = new Intl.Segmenter("de", { granularity: "word" });
+
+function captionText(text?: string): string {
+  return (text ?? "").replace(/[\u200B\uFEFF]/gu, "").split(/\r\n?|\n/u)
+    .map(line => line.replace(/\s+/gu, " ").trim()).filter(Boolean).join("\n");
+}
 

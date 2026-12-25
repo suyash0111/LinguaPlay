@@ -7,7 +7,6 @@ import type { TranslationLanguage } from "../shared/translation";
 import { LearningPlayback } from "./LearningPlayback";
 import { SubtitleEngine } from "./SubtitleEngine";
 import { AudioCaptionHistory } from "./AudioCaptionHistory";
-import { SubtitleSynchronizer } from "./SubtitleSynchronizer";
 import { SubtitleRenderer } from "./SubtitleRenderer";
 import { parseSubtitleFile } from "./fileImport";
 import type { SubtitleAppearance, SubtitleCue, SubtitleDisplayMode, SubtitleTrack } from "./models";
@@ -67,6 +66,7 @@ export class SubtitleSession {
   private englishTrackId: string | undefined;
   private unsubscribeTracksChanged: (() => void) | null = null;
   private unsubscribeLiveTrack: (() => void) | null = null;
+  private heardSpeech: { mediaKey: string | null; history: AudioCaptionHistory } | undefined;
 
   constructor(
     private readonly videoAdapter: VideoAdapter,
@@ -298,26 +298,28 @@ export class SubtitleSession {
   beginAudioCaptions() {
     const saved = this.timedTrack;
     const previous = this.status;
-    const history = new AudioCaptionHistory();
     const mediaKey = this.getMediaKey();
     const fromAudio = saved?.track.source === "tab-audio";
-    if (saved && fromAudio) history.add(saved.track);
-    const supplied = saved && !fromAudio ? new SubtitleSynchronizer(saved.track) : null;
+    const history = this.heardSpeech?.mediaKey === mediaKey
+      ? this.heardSpeech.history : new AudioCaptionHistory();
+    this.heardSpeech = { mediaKey, history };
     const generation = ++this.generation;
     this.stopRendering();
     const renderer = this.mountRenderer();
-    if (saved) renderer.setLineLanguages(saved.track.language, saved.track.language === "en" && supplied ? "de" : "en");
     let preview: SubtitleCue | undefined;
     let previewUntil = 0;
+    let latestShownStart = -Infinity;
     let displayed: SubtitleCue | null = null;
     const update = () => {
       const time = this.videoAdapter.getCurrentTime();
-      const timed = supplied ? supplied.getCueAt(time) : history.clock.getCueAt(time);
-      if (timed) preview = undefined;
-      const cue = this.videoAdapter.isAdPlaying?.() ? null : timed ??
-        (!supplied && performance.now() < previewUntil ? preview ?? null : null);
+      const timed = history.clock.getCueAt(time);
+      const ad = this.videoAdapter.isAdPlaying?.();
+      if (timed || ad || performance.now() >= previewUntil) preview = undefined;
+      const cue = ad ? null : timed ??
+        (performance.now() < previewUntil ? preview ?? null : null);
       if (cue !== displayed) {
         displayed = cue;
+        if (cue) latestShownStart = Math.max(latestShownStart, cue.start);
         renderer.render(cue);
       }
     };
@@ -333,6 +335,7 @@ export class SubtitleSession {
       refresh: () => {
         if (generation !== this.generation) return;
         preview = undefined;
+        latestShownStart = -Infinity;
         update();
       },
       add: (track: SubtitleTrack, currentPass: boolean) => {
@@ -340,19 +343,21 @@ export class SubtitleSession {
         const latest = history.add(track);
         const snapshot = this.videoAdapter.getSnapshot();
         const age = latest ? (snapshot.currentTime - latest.end) / snapshot.playbackRate : Infinity;
-        if (currentPass && latest && !snapshot.paused && age >= 0 && age < 6) {
+        if (preview && latest?.id === preview.id && performance.now() < previewUntil) {
           preview = latest;
-          previewUntil = performance.now() + 2500;
+        } else if (currentPass && latest && !snapshot.paused && age >= 0 && age < 6 &&
+            latest.start > latestShownStart) {
+          preview = latest;
+          const readingTime = Math.max(latest.original.length, latest.translation?.length ?? 0) * 55;
+          previewUntil = performance.now() + Math.min(2800, Math.max(1300, readingTime));
         }
-        const language = supplied && saved ? saved.track.language : track.language;
-        renderer.setLineLanguages(language, supplied && language === "en" ? "de" : "en");
         update();
-        this.setStatus({ ...this.status, language, cueCount: history.track().cues.length });
+        this.setStatus({ ...this.status, language: history.track().language, cueCount: history.track().cues.length });
       },
       close: () => {
         if (generation !== this.generation) return;
         this.stopRendering();
-        if (supplied && saved && saved.mediaKey === this.getMediaKey()) {
+        if (saved && !fromAudio && saved.mediaKey === this.getMediaKey()) {
           this.showTimedTrack(saved.track, previous.state as TimedTrackState, ++this.generation, previous.filename);
         } else if (mediaKey === this.getMediaKey() && history.track().cues.length) {
           this.showTimedTrack(history.track(), "generated", ++this.generation);
